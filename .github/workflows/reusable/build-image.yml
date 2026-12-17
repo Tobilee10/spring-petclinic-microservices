@@ -1,0 +1,118 @@
+# STAGED COPY - belongs in the application repo at:
+#   spring-petclinic-microservices/.github/workflows/reusable/build-image.yml
+# Builds one service image for linux/arm64, scans it with Trivy (blocks on CRITICAL),
+# then pushes to ECR as petclinic-dev/<service>:<7-char SHA>.
+
+name: build-image
+
+on:
+  workflow_call:
+    inputs:
+      service:
+        description: "Service name without the spring-petclinic- prefix (e.g. customers-service)"
+        required: true
+        type: string
+    secrets:
+      AWS_ROLE_ARN:
+        required: true
+      AWS_REGION:
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-scan-push:
+    name: ${{ inputs.service }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      SERVICE: ${{ inputs.service }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Set up QEMU (arm64 emulation on x86 runner)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Package service jar and resolve build inputs
+        id: meta
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          MODULE="spring-petclinic-${SERVICE}"
+          ./mvnw -B -pl "$MODULE" -am package -DskipTests
+
+          JAR=$(ls "${MODULE}"/target/*.jar | head -1)
+          ARTIFACT=$(basename "$JAR" .jar)
+          PORT=$(./mvnw -B -q -pl "$MODULE" help:evaluate \
+            -Dexpression=docker.image.exposed.port -DforceStdout)
+          SHA="${GITHUB_SHA::7}"
+          IMAGE="${REGISTRY}/petclinic-dev/${SERVICE}:${SHA}"
+
+          {
+            echo "module=${MODULE}"
+            echo "artifact=${ARTIFACT}"
+            echo "port=${PORT}"
+            echo "sha=${SHA}"
+            echo "image=${IMAGE}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Image: ${IMAGE} (port ${PORT}, artifact ${ARTIFACT})"
+
+      - name: Build arm64 image (load locally, no push yet)
+        env:
+          MODULE: ${{ steps.meta.outputs.module }}
+          ARTIFACT: ${{ steps.meta.outputs.artifact }}
+          PORT: ${{ steps.meta.outputs.port }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker buildx build \
+            --platform linux/arm64 \
+            -f docker/Dockerfile \
+            --build-arg ARTIFACT_NAME="${ARTIFACT}" \
+            --build-arg EXPOSED_PORT="${PORT}" \
+            --load \
+            -t "${IMAGE}" \
+            "${MODULE}/target"
+
+      - name: Trivy scan (gates the push)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ steps.meta.outputs.image }}
+          format: table
+          severity: CRITICAL
+          exit-code: "1"
+          ignore-unfixed: false
+          scanners: vuln
+
+      - name: Push to ECR
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker push "${IMAGE}"

@@ -1,0 +1,113 @@
+# STAGED COPY - belongs in the application repo at:
+#   spring-petclinic-microservices/.github/workflows/build-push.yml
+# Copy the file there yourself (the app repo is read-only for Claude per CLAUDE.md).
+# The reusable job lives at .github/workflows/reusable/build-image.yml in the app repo.
+
+name: build-push
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: build-push-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      services: ${{ steps.select.outputs.services }}
+      any: ${{ steps.select.outputs.any }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect changed service directories
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            shared:
+              - 'pom.xml'
+              - 'docker/**'
+            config-server:
+              - 'spring-petclinic-config-server/**'
+            discovery-server:
+              - 'spring-petclinic-discovery-server/**'
+            api-gateway:
+              - 'spring-petclinic-api-gateway/**'
+            customers-service:
+              - 'spring-petclinic-customers-service/**'
+            visits-service:
+              - 'spring-petclinic-visits-service/**'
+            vets-service:
+              - 'spring-petclinic-vets-service/**'
+            genai-service:
+              - 'spring-petclinic-genai-service/**'
+            admin-server:
+              - 'spring-petclinic-admin-server/**'
+
+      - name: Build matrix from changed services
+        id: select
+        env:
+          FILTER_JSON: ${{ toJSON(steps.filter.outputs) }}
+        run: |
+          set -euo pipefail
+          MATRIX=$(jq -cn --argjson f "$FILTER_JSON" '
+            ["config-server","discovery-server","api-gateway","customers-service",
+             "visits-service","vets-service","genai-service","admin-server"] as $svcs
+            | ($f.shared == "true") as $shared
+            | [ $svcs[] | select($shared or ($f[.] == "true")) ] as $changed
+            | {include: [ $changed[] | {service: .} ]}
+          ')
+          COUNT=$(jq '.include | length' <<<"$MATRIX")
+          SERVICES=$(jq -c '[.include[].service]' <<<"$MATRIX")
+          echo "Changed services (${COUNT}): ${SERVICES}"
+          {
+            echo "matrix=${MATRIX}"
+            echo "services=${SERVICES}"
+            echo "any=$([[ "$COUNT" -gt 0 ]] && echo true || echo false)"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.any == 'true'
+    strategy:
+      fail-fast: true
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
+    uses: ./.github/workflows/reusable/build-image.yml
+    with:
+      service: ${{ matrix.service }}
+    secrets: inherit
+
+  dispatch:
+    name: Notify platform repo
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send app-image-built event
+        env:
+          GH_TOKEN_PLATFORM: ${{ secrets.PLATFORM_REPO_TOKEN }}
+          SERVICES: ${{ needs.changes.outputs.services }}
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${SHA::7}"
+          PAYLOAD=$(jq -cn --arg sha "$SHORT_SHA" --argjson services "$SERVICES" \
+            '{event_type: "app-image-built", client_payload: {sha: $sha, services: $services}}')
+          curl -fsSL -X POST \
+            -H "Authorization: Bearer ${GH_TOKEN_PLATFORM}" \
+            -H "Accept: application/vnd.github+json" \
+            -H "Content-Type: application/json" \
+            "https://api.github.com/repos/${OWNER}/petclinic-platform/dispatches" \
+            -d "$PAYLOAD"
+          echo "Dispatched app-image-built for ${SHORT_SHA}: ${SERVICES}"
