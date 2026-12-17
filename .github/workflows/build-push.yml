@@ -83,7 +83,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
-    uses: ./.github/workflows/reusable/build-image.yml
+    uses: ./.github/workflows/build-image.yml
     with:
       service: ${{ matrix.service }}
     secrets: inherit
