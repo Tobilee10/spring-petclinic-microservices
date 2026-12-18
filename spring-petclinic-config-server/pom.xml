@@ -33,6 +33,13 @@
 			<artifactId>spring-cloud-config-server</artifactId>
 		</dependency>
 
+        <!-- Actuator serves /actuator/health/{readiness,liveness} for the Kubernetes probes.
+             Without it, those paths fall through to the config controller and return 404/500. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
         <!-- Third-party librairies -->
         <dependency>
             <groupId>org.jolokia</groupId>
