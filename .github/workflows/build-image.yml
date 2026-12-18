@@ -41,6 +41,14 @@ jobs:
           java-version: "17"
           cache: maven
 
+      # The Maven wrapper downloads Maven itself into ~/.m2/wrapper. Without this cache,
+      # all parallel build jobs download it from repo.maven.apache.org and get HTTP 429.
+      - name: Cache Maven wrapper distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/wrapper
+          key: mvnw-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
       - name: Set up QEMU (arm64 emulation on x86 runner)
         uses: docker/setup-qemu-action@v3
         with:
