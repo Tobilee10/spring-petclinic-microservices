@@ -95,7 +95,7 @@ jobs:
     steps:
       - name: Send app-image-built event
         env:
-          GH_TOKEN_PLATFORM: ${{ secrets.PLATFORM_REPO_TOKEN }}
+          GH_TOKEN_PLATFORM: ${{ secrets.PLATFORM_SECRET_TOKEN }}
           SERVICES: ${{ needs.changes.outputs.services }}
           OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
